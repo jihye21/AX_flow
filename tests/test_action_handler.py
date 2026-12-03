@@ -1,7 +1,6 @@
 # tests/test_action_handler.py
 import os
 from backend.action_handler import execute_approval
-import tempfile
 import json
 
 def test_execute_mock(tmp_path, monkeypatch):

@@ -99,18 +99,6 @@ jobs:
           RUN_OUT="${{ steps.run_sim.outputs.run_out }}"
           python3 masil-poc/backend/run_metadata.py --update-finish --out "${RUN_OUT}"
 
-      - name: Generate manifest
-        id: manifest
-        run: |
-          RUN_OUT="${{ steps.run_sim.outputs.run_out }}"
-          python3 masil-poc/tools/generate_manifest.py "${RUN_OUT}"
-
-      - name: Verify manifest
-        id: verify_manifest
-        run: |
-          RUN_OUT="${{ steps.run_sim.outputs.run_out }}"
-          python3 masil-poc/tools/verify_manifest.py "${RUN_OUT}"
-
       - name: Run validation/asserts (robust)
         id: asserts
         run: |
@@ -143,20 +131,18 @@ jobs:
           # default: use mock supplier to simulate responses for PO items
           python3 masil-poc/tools/mock_supplier.py --run-out "$RUN_OUT" --po-id SPO-0001 --amount 524160000 --scenario random || true
           python3 masil-poc/tools/mock_supplier.py --run-out "$RUN_OUT" --po-id SPO-0003 --amount 436800000 --scenario partial || true
-          # after mock responses, optionally trigger action_handler to process events
-          python3 masil-poc/backend/action_handler.py --process-events --run-out "$RUN_OUT" || true
 
-      - name: Re-run projection if events changed
-        if: ${{ always() }}
-        id: rerun_after_events
+      - name: Generate manifest
+        id: manifest
         run: |
           RUN_OUT="${{ steps.run_sim.outputs.run_out }}"
-          # if action_handler created po_status.json or similar, re-run simulator
-          if [ -f "${RUN_OUT}/po_status.json" ]; then
-            python3 masil-poc/backend/cash_simulator.py --out "${RUN_OUT}" --data masil-poc/original
-            python3 masil-poc/tools/generate_manifest.py "${RUN_OUT}"
-            python3 masil-poc/tools/verify_manifest.py "${RUN_OUT}"
-          fi
+          python3 masil-poc/tools/generate_manifest.py "${RUN_OUT}"
+
+      - name: Verify manifest
+        id: verify_manifest
+        run: |
+          RUN_OUT="${{ steps.run_sim.outputs.run_out }}"
+          python3 masil-poc/tools/verify_manifest.py "${RUN_OUT}"
 
       - name: Package and upload artifacts
         uses: actions/upload-artifact@v4

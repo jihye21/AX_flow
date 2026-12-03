@@ -2,42 +2,9 @@
 import os
 import json
 import uuid
-import subprocess
-from datetime import datetime
 from tools import mock_supplier
 from integrations import supplier_adapter_template
 from utils import idempotency
-
-RUNS_DIR = os.environ.get("RUNS_DIR", "masil-poc/results")
-
-def now_iso():
-    return datetime.utcnow().replace(tzinfo=datetime.timezone.utc).isoformat()
-
-def write_event(run_out, event):
-    events_file = os.path.join(run_out, "events_log.csv")
-    header_needed = not os.path.exists(events_file)
-    with open(events_file, "a", encoding="utf-8") as f:
-        if header_needed:
-            f.write("event_id|run_id|entity_type|entity_id|event_type|actor|payload|timestamp\n")
-        f.write("|".join([
-            event["event_id"],
-            event["run_id"],
-            event["entity_type"],
-            event["entity_id"],
-            event["event_type"],
-            event["actor"],
-            json.dumps(event["payload"], ensure_ascii=False),
-            event["timestamp"]
-        ]) + "\n")
-
-def record_approval(run_out, approval_id, plan_id, actor):
-    # append approval record file
-    approvals_file = os.path.join(run_out, "approvals.csv")
-    header = not os.path.exists(approvals_file)
-    with open(approvals_file, "a", encoding="utf-8") as f:
-        if header:
-            f.write("approval_id|plan_id|actor|status|comment|timestamp\n")
-        f.write("|".join([approval_id, plan_id, actor, "APPROVED", "", now_iso()]) + "\n")
 
 def execute_approval(run_out, approval_id, po_id, amount, actor, signature_token=None, execute_mode="dry"):
     """
@@ -75,9 +42,9 @@ def execute_approval(run_out, approval_id, po_id, amount, actor, signature_token
                 "event_type": "SUPPLIER_SENT",
                 "actor": actor,
                 "payload": resp,
-                "timestamp": now_iso()
+                "timestamp": mock_supplier.now_iso()
             }
-            write_event(run_out, event)
+            mock_supplier.write_event(run_out, event)
             return event
         except Exception as e:
             # log failure event
@@ -89,12 +56,12 @@ def execute_approval(run_out, approval_id, po_id, amount, actor, signature_token
                 "event_type": "SUPPLIER_FAILED",
                 "actor": actor,
                 "payload": {"error": str(e)},
-                "timestamp": now_iso()
+                "timestamp": mock_supplier.now_iso()
             }
-            write_event(run_out, event)
+            mock_supplier.write_event(run_out, event)
             raise
     else:
         # dry-run / mock supplier
         ev = mock_supplier.simulate_response(po_id=po_id, amount=amount, scenario="random", run_id=run_id, supplier="MockSup")
-        write_event(run_out, ev)
+        mock_supplier.write_event(run_out, ev)
         return ev

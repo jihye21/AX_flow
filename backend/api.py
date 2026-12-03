@@ -1,6 +1,12 @@
 # backend/api.py
-from flask import Flask, request, jsonify, send_from_directory
-import os, uuid, subprocess, threading, json, datetime, functools, csv, fcntl, time
+from flask import Flask, g, request, jsonify, send_from_directory
+import functools
+import hmac
+import json
+import os
+import subprocess
+import threading
+import uuid
 from datetime import datetime, timezone
 
 try:
@@ -8,42 +14,19 @@ try:
 except ImportError:
     from backend.llm_wrapper import generate_recommendations
 
+try:
+    from backend.approval_rules import determine_required_approvers
+except ImportError:
+    from approval_rules import determine_required_approvers
+
 APP_ROOT = os.path.abspath(os.path.dirname(__file__))
 RUNS_DIR = os.path.join(APP_ROOT, "..", "runs")
 FRONTEND_DIR = os.path.join(APP_ROOT, "..", "frontend")
 BASE_RUNS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "runs"))
 os.makedirs(RUNS_DIR, exist_ok=True)
 
-def determine_required_approvers(run_dir):
-    required = ["purchase_lead"]
-    summary_path = os.path.join(run_dir, "summary.json")
-    if not os.path.isfile(summary_path):
-        return required
-    try:
-        with open(summary_path, "r", encoding="utf-8") as fh:
-            s = json.load(fh)
-        # 격상 예: shortfall_count > 0 또는 shortfalls_sample 내 covenant 값이 임계치 미만
-        if s.get("shortfall_count", 0) > 0:
-            return ["group_ceo"]
-        for item in s.get("shortfalls_sample", []):
-            # item 형식: [date, metric, value]
-            try:
-                metric = str(item[1]).upper()
-                val = int(item[2])
-                if "COVENANT" in metric and val < 3000000000:
-                    return ["group_ceo"]
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return required
-
 app = Flask(__name__)
 RUNS = {}
-
-def map_user_to_role(user_name):
-    mapping = {"alice":"purchase_lead", "bob":"finance_lead", "ceo":"group_ceo", "demo_user":"purchase_lead"}
-    return mapping.get(user_name, "unknown")
 
 def ensure_dir(path):
     os.makedirs(path, exist_ok=True)
@@ -67,25 +50,46 @@ def run_worker(run_id, demand_path, scenario):
     run['finished_at'] = now
     
     if rc == 0:
+        decision_path = os.path.join(outdir, "decision.json")
+        try:
+            with open(decision_path, "r", encoding="utf-8") as fh:
+                decision_doc = json.load(fh)
+            required_roles = decision_doc.get("required_approvers")
+            if not isinstance(required_roles, list) or not required_roles:
+                raise ValueError("decision.json has no required approvers")
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            app.logger.exception("Run %s has invalid approval configuration", run_id)
+            run["status"] = "FAILED"
+            run["error"] = f"approval configuration unavailable: {e}"
+            return
+
+        role_labels = {
+            "purchase_lead": "@구매팀장",
+            "finance_lead": "@재무팀장",
+            "group_ceo": "@그룹CEO",
+        }
+        recipients = " ".join(role_labels.get(role, role) for role in required_roles)
         run['status'] = "NEEDS_APPROVAL"
         run['approval_state'] = {
-            "rule": "1억 원 이상 현금 변동/PO 조정 건 (구매팀장 + 재무팀장 2인 필수 승인)",
-            "required_roles": ["purchase_lead", "finance_lead"],
+            "rule": "필수 결재자 전원의 승인이 필요합니다.",
+            "required_roles": required_roles,
             "approvals": {
-                "purchase_lead": {"status": "PENDING", "actor": None, "at": None, "comment": ""},
-                "finance_lead": {"status": "PENDING", "actor": None, "at": None, "comment": ""}
-            }
+                role: {"status": "PENDING", "actor": None, "at": None, "comment": ""}
+                for role in required_roles
+            },
         }
         run['notifications'] = [
             {
                 "channel": "Slack (#ops-alert)",
-                "recipient": "@구매팀장 @재무팀장",
+                "recipient": recipients,
                 "message": f"[{run_id}] 시뮬레이션({scenario}) 완료. 결재 승인이 필요합니다.",
                 "sent_at": now
             },
             {
                 "channel": "Email",
-                "recipient": "purchase_lead@company.com, finance_lead@company.com",
+                "recipient": ", ".join(
+                    f"{role}@company.com" for role in required_roles
+                ),
                 "message": f"[긴급결재요청] Run {run_id} 검토 및 승인 요청",
                 "sent_at": now
             }
@@ -102,6 +106,7 @@ def run_worker(run_id, demand_path, scenario):
         domain_chk = summary_data.get("domain_constraint_check", {})
         if domain_chk.get("status") == "VIOLATED":
             run['status'] = "BLOCKED_BY_DOMAIN_RULE"
+            run.setdefault('notifications', [])
             run['notifications'].append({
                 "channel": "Slack (#qa-quality & #sales-vip)",
                 "recipient": "@품질보증팀 @영업팀 @구매팀장",
@@ -178,7 +183,35 @@ def get_artifact(run_id, filename):
 def require_token(f):
     @functools.wraps(f)
     def wrapper(*a, **kw):
-        # 개발용: 토큰 검사 비활성화
+        configured_tokens = os.environ.get("APPROVAL_ROLE_TOKENS")
+        if not configured_tokens:
+            return jsonify({"error": "approval authentication is not configured"}), 503
+        try:
+            role_tokens = json.loads(configured_tokens)
+        except json.JSONDecodeError:
+            app.logger.error("APPROVAL_ROLE_TOKENS must contain a JSON object")
+            return jsonify({"error": "approval authentication is misconfigured"}), 503
+        if not isinstance(role_tokens, dict) or not role_tokens or any(
+            not isinstance(role, str) or not role or not isinstance(token, str) or not token
+            for role, token in role_tokens.items()
+        ):
+            app.logger.error("APPROVAL_ROLE_TOKENS must map roles to non-empty tokens")
+            return jsonify({"error": "approval authentication is misconfigured"}), 503
+
+        supplied_token = request.headers.get("X-Auth-Token", "")
+        authenticated_role = next(
+            (
+                role for role, expected_token in role_tokens.items()
+                if hmac.compare_digest(
+                    supplied_token.encode("utf-8"),
+                    expected_token.encode("utf-8"),
+                )
+            ),
+            None,
+        )
+        if authenticated_role is None:
+            return jsonify({"error": "unauthorized"}), 401
+        g.approver_role = authenticated_role
         return f(*a, **kw)
     return wrapper
 
@@ -192,15 +225,16 @@ def decision_file_path(run_id):
 def run_decision(run_id):
     payload = request.get_json(silent=True) or {}
     decision = payload.get("decision")
-    role = payload.get("role")
+    role = g.approver_role
+    requested_role = payload.get("role")
     comment = payload.get("comment", "")
-    actor = payload.get("actor", request.headers.get("X-User", "ui-user"))
+    actor = role
 
     # 기본 검증
     if decision not in ("APPROVED", "REJECTED"):
         return jsonify({"error": "decision must be APPROVED or REJECTED"}), 400
-    if not role:
-        return jsonify({"error": "role required"}), 400
+    if requested_role is not None and requested_role != role:
+        return jsonify({"error": "role does not match authenticated approver"}), 403
 
     # run dir 확인
     run_dir = os.path.join(BASE_RUNS_DIR, run_id)
@@ -265,15 +299,30 @@ def run_decision(run_id):
 
     # 상태 판정(파일 기반 approvals로만 판정)
     required_roles = doc.get("required_approvers", [])
-    def role_is_approved(r):
-        return any(a.get("role") == r and a.get("decision") == "APPROVED" for a in doc.get("approvals", []))
-    all_approved = all(role_is_approved(r) for r in required_roles)
+    latest_by_role = {}
+    for approval in doc.get("approvals", []):
+        approval_role = approval.get("role")
+        if approval_role in required_roles:
+            latest_by_role[approval_role] = approval
+    required_decisions = [latest_by_role.get(required_role, {}).get("decision") for required_role in required_roles]
+    all_approved = bool(required_roles) and all(
+        required_decision == "APPROVED" for required_decision in required_decisions
+    )
+    any_rejected = any(required_decision == "REJECTED" for required_decision in required_decisions)
+    any_approved = any(required_decision == "APPROVED" for required_decision in required_decisions)
 
     run = RUNS.setdefault(run_id, {})
     run.setdefault("approval_state", {})
     run["approval_state"].setdefault("approvals", {})
     run["approval_state"]["approvals"][role] = {"status": decision, "actor": actor, "at": now, "comment": comment}
-    run["status"] = "APPROVED" if all_approved else ("PARTIALLY_APPROVED" if any(a.get("decision") == "APPROVED" for a in doc.get("approvals", [])) else "PENDING")
+    if any_rejected:
+        run["status"] = "REJECTED"
+    elif all_approved:
+        run["status"] = "APPROVED"
+    elif any_approved:
+        run["status"] = "PARTIALLY_APPROVED"
+    else:
+        run["status"] = "PENDING"
 
     # run metadata update
     meta_path = os.path.join(run_dir, "run_metadata.json")
