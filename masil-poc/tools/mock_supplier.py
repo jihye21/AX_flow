@@ -3,7 +3,7 @@
 import argparse, json, os, uuid, random, datetime, sys
 
 def now_iso():
-    return datetime.datetime.utcnow().replace(tzinfo=datetime.timezone.utc).isoformat()
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 def write_event(run_out, event):
     events_file = os.path.join(run_out, "events_log.csv")

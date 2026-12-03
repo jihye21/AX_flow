@@ -2,14 +2,19 @@
 # tools/run_simulation.py
 # Usage:
 # python3 tools/run_simulation.py --demand runs/campaign_A_f70be0.csv --scenario base --out runs/run_xxx
-import argparse, csv, hashlib, json, os, re, subprocess, sys, datetime, shutil, tempfile
+import argparse, csv, hashlib, json, os, re, subprocess, sys, shutil
 from datetime import datetime as dt, timedelta, timezone
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from backend.approval_rules import determine_required_approvers
 
 # -------------------------
 # 유틸리티
 # -------------------------
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-BASE_RUNS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "runs"))
 
 def file_hash(path):
     h = hashlib.sha256()
@@ -171,7 +176,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
     # prepare scenario data dir and copy canonical files (immutable original)
     scenario_data_dir = os.path.join(outdir, "scenario_data")
     ensure_dir(scenario_data_dir)
-    canonical_data_dir = data_dir_provided or os.path.abspath("data_file")
+    canonical_data_dir = data_dir_provided or os.path.join(REPO_ROOT, "data_file")
     for fname in os.listdir(canonical_data_dir):
         if fname.endswith(".csv"):
             shutil.copy2(os.path.join(canonical_data_dir, fname), os.path.join(scenario_data_dir, fname))
@@ -210,7 +215,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
     
     try:
         required = determine_required_approvers(outdir)  # outdir == run_dir
-        dec_path = decision_file_path(run_id)
+        dec_path = os.path.join(outdir, "decision.json")
 
         if os.path.isfile(dec_path):
             try:
@@ -226,7 +231,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
                     "actor": "system",
                     "action": "auto_escalate",
                     "detail": {"old": old, "new": required},
-                    "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                    "at": dt.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 })
                 tmp_path = dec_path + ".tmp"
                 with open(tmp_path, 'w', encoding='utf-8') as tf:
@@ -239,7 +244,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
                 "actor": "system",
                 "action": "init_required_approvers",
                 "detail": {"new": required},
-                "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                "at": dt.now(timezone.utc).isoformat().replace("+00:00", "Z")
             }]}
             with open(dec_path, 'w', encoding='utf-8') as fh:
                 json.dump(doc, fh, indent=2, ensure_ascii=False)
@@ -254,8 +259,11 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
     write_text(os.path.join(outdir,"run_metadata.json"), json.dumps(meta, indent=2, ensure_ascii=False))
 
     # run simulator
-    sim_cmd = sim_cmd_template[:] if sim_cmd_template else ["python3", "masil-poc/backend/cash_simulator.py"]
-    sim_cmd += ["--data", DATA_DIR, "--out", outdir, "--scenario", "base"]
+    sim_cmd = sim_cmd_template[:] if sim_cmd_template else [
+        "python3",
+        os.path.join(REPO_ROOT, "masil-poc", "backend", "cash_simulator.py"),
+    ]
+    sim_cmd += ["--data", DATA_DIR, "--out", outdir, "--scenario", scenario]
     print("Running simulator:", " ".join(sim_cmd))
     p = subprocess.Popen(sim_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     
@@ -271,7 +279,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
     projection_path = os.path.join(outdir, "full_cash_projection.csv")
     if not os.path.isfile(projection_path):
         missing.append("full_cash_projection.csv")
-    summary = {"missing_artifacts": missing, "shortfall_count": 0, "shortfalls_sample": [], "finished_at": dt.utcnow().isoformat()+"Z"}
+    summary = {"missing_artifacts": missing, "shortfall_count": 0, "shortfalls_sample": [], "finished_at": dt.now(timezone.utc).isoformat().replace("+00:00", "Z")}
     if os.path.isfile(projection_path):
         # count shortfalls
         with open(projection_path, newline='') as fh:
@@ -285,16 +293,15 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
                 except:
                     pass
 
-    current_scen = args.scenario if 'args' in globals() else locals().get('scenario', '')
     domain_check = {
         "status": "PASSED",
         "blocked_pos": [],
         "reason": ""
     }
-    if current_scen == "po_shift":
-        po_src = os.path.join("masil-poc", "original", "sc_purchase_orders_ms.csv")
+    if scenario == "po_shift":
+        po_src = os.path.join(REPO_ROOT, "masil-poc", "original", "sc_purchase_orders_ms.csv")
         if not os.path.isfile(po_src):
-            po_src = os.path.join("data_file", "sc_purchase_orders_ms.csv")
+            po_src = os.path.join(REPO_ROOT, "data_file", "sc_purchase_orders_ms.csv")
             
         blocked_list = []
         if os.path.isfile(po_src):
@@ -316,7 +323,7 @@ def run_simulation_main(demand, scenario, outdir, sim_cmd_template=None, data_di
 
     # write summary and updated metadata
     write_text(os.path.join(outdir, "summary.json"), json.dumps(summary, indent=2, ensure_ascii=False))
-    meta['finished_at'] = dt.utcnow().isoformat()+"Z"
+    meta['finished_at'] = dt.now(timezone.utc).isoformat().replace("+00:00", "Z")
     write_text(os.path.join(outdir,"run_metadata.json"), json.dumps(meta, indent=2, ensure_ascii=False))
     return 0 if rc == 0 and not missing else 4
 

@@ -4,7 +4,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.lib.utils import ImageReader
-from datetime import datetime
+from datetime import datetime, timezone
 def read_proj(path):
     df = pd.read_csv(path, delimiter='|', dtype=str)
     df['opening_balance_krw'] = df['opening_balance_krw'].astype('int64')
@@ -12,7 +12,12 @@ def read_proj(path):
     df['ap_none_payments_krw'] = df['ap_none_payments_krw'].astype('int64')
     df['po_outflows_krw'] = df['po_outflows_krw'].astype('int64')
     df['closing_balance_krw'] = df['closing_balance_krw'].astype('int64')
-    df['covenant_breach'] = df['covenant_breach'].astype('bool')
+    breach_values = df['covenant_breach'].str.strip().str.lower()
+    invalid_breach_values = ~breach_values.isin(['true', 'false'])
+    if invalid_breach_values.any():
+        invalid = sorted(breach_values[invalid_breach_values].unique())
+        raise ValueError(f"Invalid covenant_breach values: {invalid}")
+    df['covenant_breach'] = breach_values.eq('true')
     df['date'] = pd.to_datetime(df['date'])
     return df
 def make_plot(df, out_png):
@@ -61,7 +66,8 @@ def build_pdf(summary, png, out_pdf):
         c.drawString(margin, y, '- Consider PO split or short-term financing options.'); y -= 6*mm
     else:
         c.drawString(margin, y, '- Proceed with standard approval process; monitor daily cash.'); y -= 6*mm
-    c.setFont('Helvetica', 8); c.drawString(margin, 10*mm, f"Generated at {datetime.utcnow().isoformat()}Z"); c.save()
+    generated_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+    c.setFont('Helvetica', 8); c.drawString(margin, 10*mm, f"Generated at {generated_at}"); c.save()
 def main():
     import argparse
     parser=argparse.ArgumentParser(); parser.add_argument('--proj', required=True); parser.add_argument('--out', required=True)

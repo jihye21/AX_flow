@@ -824,6 +824,7 @@
     <select id="currentRole" class="role-select" onchange="onRoleChange()">
       <option value="purchase_lead">구매팀장 (purchase_lead)</option>
       <option value="finance_lead">재무팀장 (finance_lead)</option>
+      <option value="group_ceo">그룹 CEO (group_ceo)</option>
       <option value="marketing_staff">마케팅담당 (결재권한 없음)</option>
     </select>
   </div>
@@ -1083,6 +1084,8 @@
     </div>
     <div class="modal-body">
       <p id="modalDesc" style="margin:0 0 12px 0; font-size:13px; color:var(--text-secondary);"></p>
+      <label for="modalAuthTokenInput" class="form-label">승인 인증 토큰</label>
+      <input type="password" id="modalAuthTokenInput" class="input-control" autocomplete="off" required />
       <label for="modalCommentInput" class="form-label">결재 코멘트 (선택 사항)</label>
       <input type="text" id="modalCommentInput" class="input-control" placeholder="승인 또는 반려 사유를 입력하세요..." onkeydown="if(event.key==='Enter') submitDecisionModal()" />
     </div>
@@ -1201,10 +1204,16 @@ function renderWorkflow(j) {
   const tbody = document.getElementById('approverTableBody');
   tbody.innerHTML = '';
 
-  const rolesInfo = [
-    { key: 'purchase_lead', step: '1차 결재', label: '구매팀장 (purchase_lead)' },
-    { key: 'finance_lead', step: '2차 결재', label: '재무팀장 (finance_lead)' }
-  ];
+  const roleLabels = {
+    purchase_lead: '구매팀장 (purchase_lead)',
+    finance_lead: '재무팀장 (finance_lead)',
+    group_ceo: '그룹 CEO (group_ceo)'
+  };
+  const rolesInfo = (j.approval_state.required_roles || []).map((key, index) => ({
+    key,
+    step: `${index + 1}차 결재`,
+    label: roleLabels[key] || key
+  }));
 
   rolesInfo.forEach(r => {
     const info = j.approval_state.approvals[r.key] || { status: 'PENDING' };
@@ -1436,10 +1445,12 @@ async function pollRun(runId) {
 /* Modal-based Decision Flow */
 function openDecisionModal(runId, role, decision) {
   pendingDecision = { runId, role, decision };
-  const label = role === 'purchase_lead' ? '구매팀장' : '재무팀장';
+  const labels = { purchase_lead: '구매팀장', finance_lead: '재무팀장', group_ceo: '그룹 CEO' };
+  const label = labels[role] || role;
   const actionLabel = decision === 'APPROVED' ? '승인 (Approve)' : '반려 (Reject)';
   document.getElementById('modalTitle').innerText = `${label} — ${actionLabel}`;
   document.getElementById('modalDesc').innerText = `해당 시뮬레이션 건에 대해 ${actionLabel} 처리를 진행합니다.`;
+  document.getElementById('modalAuthTokenInput').value = '';
   const input = document.getElementById('modalCommentInput');
   input.value = '';
   const confirmBtn = document.getElementById('modalConfirmBtn');
@@ -1451,25 +1462,30 @@ function openDecisionModal(runId, role, decision) {
 
 function closeDecisionModal() {
   document.getElementById('decisionModal').classList.remove('open');
+  document.getElementById('modalAuthTokenInput').value = '';
   pendingDecision = null;
 }
 
 async function submitDecisionModal() {
   if (!pendingDecision) return;
   const { runId, role, decision } = pendingDecision;
+  const token = document.getElementById('modalAuthTokenInput').value;
+  if (!token) {
+    showToast('승인 인증 토큰을 입력하세요.', true);
+    document.getElementById('modalAuthTokenInput').focus();
+    return;
+  }
   const comment = document.getElementById('modalCommentInput').value;
   closeDecisionModal();
-  await sendDecision(runId, role, decision, comment);
+  await sendDecision(runId, role, decision, comment, token);
 }
 
-async function sendDecision(runId, role, decision, comment = '') {
+async function sendDecision(runId, role, decision, comment = '', token) {
   const res = await fetch('/api/runs/' + runId + '/decision', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-User': `${role}_user`,
-      'X-Role': role,
-      'X-Auth-Token': 'admin'
+      'X-Auth-Token': token
     },
     body: JSON.stringify({ decision, role, comment })
   });

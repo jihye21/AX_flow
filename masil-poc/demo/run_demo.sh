@@ -20,7 +20,7 @@ python3 "${REPO_ROOT}/backend/generate_report.py" --proj "${RUN_OUT}/full_cash_p
 cp "${RUN_RESULTS_DIR}/validation_report.json" "${RUN_OUT}/" 2>/dev/null || true
 cp "${RUN_RESULTS_DIR}/run_metadata.json" "${RUN_OUT}/"
 # create manifest (sha256) for run folder
-python3 - <<'PY'
+python3 - "${RUN_OUT}" <<'PY'
 import os,sys,hashlib,json
 run_out=sys.argv[1]
 manifest={}
@@ -33,7 +33,7 @@ for root,_,files in os.walk(run_out):
 print(json.dumps(manifest,indent=2,ensure_ascii=False))
 with open(os.path.join(run_out,'manifest.json'),'w',encoding='utf-8') as fo:
     json.dump(manifest,fo,ensure_ascii=False,indent=2)
-PY "${RUN_OUT}"
+PY
 # zip run folder
 ZIP_NAME="poc_${RUN_ID}.zip"
 rm -f "${ZIP_NAME}"
