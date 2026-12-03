@@ -1,0 +1,16 @@
+name: Keep Render Alive
+
+on:
+  schedule:
+    # 매 14분마다 실행 (UTC 기준, 24시간 내내 동작)
+    - cron: '*/14 * * * *'
+  # 필요할 때 GitHub에서 수동으로도 실행할 수 있게 추가
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render App
+        run: |
+          curl -f https://ax-flow.onrender.com || exit 1
