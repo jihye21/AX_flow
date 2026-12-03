@@ -52,6 +52,13 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           pip install --only-binary=pycairo pycairo || true
           pip install -r requirements-lock.txt
+          if [ -f "backend/requirements.txt" ]; then
+            pip install -r backend/requirements.txt
+          elif [ -f "masil-poc/backend/requirements.txt" ]; then
+            pip install -r masil-poc/backend/requirements.txt
+          else
+            pip install flask
+          fi
           if [ -f "masil-poc/pyproject.toml" ] || [ -f "masil-poc/setup.py" ]; then
             pip install --no-deps -e ./masil-poc
           fi
